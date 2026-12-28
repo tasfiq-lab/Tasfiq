@@ -853,7 +853,7 @@ window.BODIES=[
  ['woman','Adult Woman','প্রাপ্তবয়স্ক নারী','👩',{h:6.5,head:.138,sh:.1,hip:.09,female:true}],
  ['boy','Male Child','ছেলে শিশু','👦',{h:4.8,head:.18,sh:.1,hip:.07,child:true}],
  ['girl','Female Child','মেয়ে শিশু','👧',{h:4.7,head:.182,sh:.098,hip:.071,child:true,female:true}]
-].map(([id,name,bn,icon,k])=>({id,name,bn,icon,cat:'Human',dist:11.6,view:[0,.05],build:()=>human(k)}));
+].map(([id,name,bn,icon,k])=>({id,name,bn,icon,cat:'Human',dist:11.6,view:[0,.05],body:k,build:()=>human(k)}));
 })();
 </script>
 <script>/* Animals, insects, plants, fungi and microbes. One row per species; shapes come from shared templates. */
@@ -2014,6 +2014,62 @@ $('#search').oninput=e=>{
 document.addEventListener('click',e=>{if(!e.target.closest('.searchbox'))$('#results').hidden=true;});
 
 /* viewer */
+/* real lungs, kidneys and skeleton inside the human body models */
+function box(list){const lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9];for(const q of list)for(let i=0;i<q.geo.p.length;i++){const c=i%3,v=q.geo.p[i];if(v<lo[c])lo[c]=v;if(v>hi[c])hi[c]=v;}return{lo,hi};}
+function remap(geo,f,mirror){
+  const p=[],n=[],uv=geo.uv?[]:null;
+  for(let i=0;i<geo.p.length;i+=9)for(let j=0;j<3;j++){
+    const v=mirror?[0,2,1][j]:j,o=i+v*3,q=f(geo.p[o],geo.p[o+1],geo.p[o+2]);
+    p.push(q[0],q[1],q[2]);n.push(mirror?-geo.n[o]:geo.n[o],geo.n[o+1],geo.n[o+2]);
+    if(uv){const t=i/9*6+v*2;uv.push(geo.uv[t],geo.uv[t+1]);}
+  }
+  return{p,n,uv};
+}
+function join(list){const g={p:[],n:[],uv:list.every(x=>x.uv)?[]:null};for(const x of list)for(const key of g.uv?['p','n','uv']:['p','n'])for(const v of x[key])g[key].push(v);return g;}
+const lerp=(y,a,b)=>{let i=0;while(i<a.length-2&&y>a[i+1])i++;const t=Math.max(0,Math.min(1,(y-a[i])/(a[i+1]-a[i])));return b[i]+(b[i+1]-b[i])*t;};
+function bodyParts(x){
+  const key='body-'+x.id;if(ready[key])return ready[key];
+  const{h,head,sh,hip}=x.body,Y=f=>f*h-h/2,headY=1-head/2,H=head*h/2;
+  const model=id=>modelParts(EXHIBITS.find(e=>e.id===id));
+  const parts=build(x).slice(),swap=(name,more)=>{const i=parts.findIndex(p=>p.name===name);parts[i]={...parts[i],geo:more.geo,color:more.color||parts[i].color,tex:more.tex,anchor:more.anchor||parts[i].anchor};};
+
+  /* lungs: both halves fitted into the chest; the airway keeps the same scale */
+  const L=model('lungs'),lungs=L.filter(p=>/lung$/.test(p.name)),airway=L.filter(p=>!/lung$/.test(p.name)),lb=box(lungs);
+  const target=[sh*.71*h,.068*h,.042*h],mid=[0,Y(.715),0];
+  const fit=(a,b,c)=>[a,b,c].map((v,i)=>mid[i]+(v-(lb.lo[i]+lb.hi[i])/2)*target[i]*2/(lb.hi[i]-lb.lo[i]));
+  swap('Lungs',{geo:join(lungs.map(p=>remap(p.geo,fit))),tex:lungs[0].tex,color:lungs[0].color});
+  parts.push({name:'Trachea and bronchi',bn:'শ্বাসনালি ও ব্রঙ্কাই',info:'বাতাস এই পথে ফুসফুসে যায় ও বের হয়।',color:airway[0].color,tex:airway[0].tex,inner:true,
+    geo:join(airway.map(p=>remap(p.geo,fit))),anchor:fit(...airway[1].anchor)});
+
+  /* kidneys: the half shell of the model, mirrored to make a whole organ */
+  const cap=model('kidney').find(p=>p.name==='Renal capsule'),kb=box([cap]);
+  const k=.06*h/(kb.hi[1]-kb.lo[1]),kc=[(kb.lo[0]+kb.hi[0])/2,(kb.lo[1]+kb.hi[1])/2,kb.hi[2]];
+  const one=(side,front)=>remap(cap.geo,(a,b,c)=>[side*(hip*.42*h-(a-kc[0])*k),Y(.6)+(b-kc[1])*k,-.04*h+(c-kc[2])*k*(front?-1:1)*.8],(side>0)!==front);
+  const flip=(g,f)=>{if(f)for(let i=2;i<g.n.length;i+=3)g.n[i]=-g.n[i];return g;};
+  swap('Kidneys',{geo:join([1,-1].flatMap(s=>[flip(one(s,false),false),flip(one(s,true),true)])),tex:cap.tex,color:cap.color,anchor:[hip*.42*h,Y(.6),0]});
+
+  /* skeleton: each group of bones is fitted to this body's proportions */
+  const bones=model('skeleton'),get=n=>bones.find(p=>p.name===n),out=[];
+  const ys=[-3.41,-.11,2.35,2.75],ty=[Y(.02),Y(.475),Y(.785),Y(headY)-H*.45];
+  for(const n of['Vertebral column','Ribs','Sternum','Clavicle','Scapula','Pelvis'])
+    out.push(remap(get(n).geo,(a,b,c)=>{const sx=lerp(b,[-.11,.74,1.4,2.35],[hip*h*1.25,hip*h*1.25,sh*h*.9,sh*h*1.08]);return[a*sx,lerp(b,ys,ty),(c+.05)*h*.125];}));
+  const sk=box([get('Skull')]);
+  out.push(remap(get('Skull').geo,(a,b,c)=>[a*H*1.3/(sk.hi[0]-sk.lo[0]),Y(headY)+(b-(sk.lo[1]+sk.hi[1])/2)*H*1.45/(sk.hi[1]-sk.lo[1]),(c-(sk.lo[2]+sk.hi[2])/2)*H*1.5/(sk.hi[2]-sk.lo[2])]));
+  /* limbs, one side at a time: [bone, top target, bottom target] */
+  const limbs=[['Humerus',[sh*.95,.775],[sh+.035,.63]],['Radius and ulna',[sh+.037,.625],[sh+.066,.48]],['Hand bones',[sh+.066,.478],[sh+.072,.405]],
+    ['Femur',[hip*.55,.495],[hip*.47,.275]],['Patella',[hip*.47,.29],[hip*.47,.262]],['Tibia and fibula',[hip*.47,.268],[hip*.46,.045]],['Foot bones',[hip*.46,.048],[hip*.46,.008]]];
+  for(const[name,top,bot]of limbs)for(const side of[1,-1]){
+    const g=get(name).geo,sel={p:[],n:[]};
+    for(let i=0;i<g.p.length;i+=9)if((g.p[i]+g.p[i+3]+g.p[i+6])*side>0)for(const key of['p','n'])for(let j=0;j<9;j++)sel[key].push(g[key][i+j]);
+    const b=box([{geo:sel}]),len=b.hi[1]-b.lo[1];
+    const end=high=>{let x=0,z=0,m=0;for(let i=0;i<sel.p.length;i+=3)if(high?sel.p[i+1]>b.hi[1]-len*.12:sel.p[i+1]<b.lo[1]+len*.12){x+=sel.p[i];z+=sel.p[i+2];m++;}return[x/m,z/m];};
+    const a=end(true),z=end(false),s=(Y(top[1])-Y(bot[1]))/len,foot=name==='Foot bones';
+    out.push(remap(sel,(px,py,pz)=>{const t=(py-b.lo[1])/len,mx=foot?(b.lo[0]+b.hi[0])/2:z[0]+(a[0]-z[0])*t,mz=foot?0:z[1]+(a[1]-z[1])*t,w=foot?h*.11:Math.min(s,h*.14);
+      return[side*(bot[0]+(top[0]-bot[0])*t)*h+(px-mx)*w,Y(bot[1])+t*(Y(top[1])-Y(bot[1])),(pz-mz)*w];}));
+  }
+  swap('Skeleton',{geo:join(out),color:get('Skull').color});
+  return ready[key]=parts;
+}
 function open(x,part){
   $('#home').hidden=true;$('#view').hidden=false;
   if(!viewer){
@@ -2029,7 +2085,7 @@ function open(x,part){
     const done=()=>{if(!(window.MODELS&&window.MODELS[x.id]))failed[x.id]=true;if(current===x&&!$('#view').hidden)open(x,part);};
     sc.onload=sc.onerror=done;document.head.appendChild(sc);return;
   }
-  const list=external?modelParts(x):build(x);
+  const list=x.body?bodyParts(x):external?modelParts(x):build(x);
   if(external&&part!=null){const n=build(x)[part]&&build(x)[part].name,k=list.findIndex(p=>p.name===n);part=k<0?null:k;}
   viewer.load(list,x.dist);xray(false);
   if(innerWidth<700){viewer.home*=1.25;viewer.dist=viewer.home;}
@@ -2073,6 +2129,7 @@ function about(){
   $('#iname').textContent=x.name;$('#ibn').textContent=x.bn;
   if(x.sci)facts(`বৈজ্ঞানিক নাম: ${x.sci}\nশ্রেণিবিভাগ: ${x.group}\n${x.fact}`,sp&&{...sp,label:'📖 বৈজ্ঞানিক নামকরণ'});
   else{const h=INFO.part(x.name);facts(h?'যেকোনো অংশে ট্যাপ করে সেই অংশ সম্পর্কে পড়ো।':'যেকোনো অংশে ট্যাপ করে পড়ো। প্রতিটি অংশের সাথে গবেষণার ইতিহাস ও মজার তথ্য আছে।',h);}
+  if(x.body)el('p',$('#idesc'),{textContent:'ফুসফুস, বৃক্ক ও কঙ্কালের 3D মডেল: '+['lungs','kidney','skeleton'].map(k=>window.MODELS[k].credit).join('; ')+' (এই সাইটের জন্য রূপান্তরিত)'});
   const M=window.MODELS&&window.MODELS[x.id];
   if(M)el('p',$('#idesc'),{textContent:'3D মডেল: '+M.credit+' (এই সাইটের জন্য রূপান্তরিত)'});
   $('#solo').hidden=true;$('#info').hidden=false;
