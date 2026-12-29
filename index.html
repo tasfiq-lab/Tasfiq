@@ -458,13 +458,15 @@ class Viewer{
     gl.enableVertexAttribArray(this.a.ao);
     gl.enableVertexAttribArray(this.a.p);gl.enableVertexAttribArray(this.a.n);
     this.parts=[];this.onframe=null;this.onpick=null;this.reset();this._input();
-    if(!opt.still){const loop=()=>{this.draw();requestAnimationFrame(loop)};requestAnimationFrame(loop);}
+    if(!opt.still){const loop=()=>{this.draw();requestAnimationFrame(loop)};requestAnimationFrame(loop);
+      const poke=()=>{this.last='';};for(const t of['click','input','change','keyup','transitionend'])document.addEventListener(t,poke);addEventListener('resize',poke);}
   }
   reset(){this.yaw=.35;this.pitch=.15;this.dist=this.home||8;this.explode=0;this.cut=false;this.xray=false;this.cutAxis=2;this.cutPos=0;}
   load(parts,dist){
     const gl=this.gl;
     for(const q of this.parts){gl.deleteBuffer(q.vp);gl.deleteBuffer(q.vn);gl.deleteBuffer(q.va);if(q.vt)gl.deleteBuffer(q.vt);if(q.tx)gl.deleteTexture(q.tx);}
-    const shade=occlusion(parts.map(q=>q.geo),parts.map(q=>!!q.tex));
+    const shade=occlusion(parts.map(q=>q.geo),parts.map(q=>!!q.tex||!!q.geo.flat||matchMedia('(pointer:coarse)').matches)),texes=new Map();
+    this.last='';
     let size=0;for(const q of parts)for(const x of q.geo.p)size=Math.max(size,Math.abs(x));
     this.freq=22/(size||1);
     this.parts=parts.map((q,qi)=>{
@@ -474,11 +476,13 @@ class Viewer{
       const center=lo.map((x,k)=>(x+hi[k])/2);
       const out={...q,lo,hi,vp:buf(g.p),vn:buf(g.n),va:buf(shade[qi]),count:g.p.length/3,center,anchor:q.anchor||center,visible:!q.hidden,off:[0,0,0]};
       if(g.uv&&q.tex){
-        out.vt=buf(g.uv);const img=new Image();
-        img.onload=()=>{if(!this.parts.includes(out))return;const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
-          gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,img);gl.generateMipmap(gl.TEXTURE_2D);
-          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);out.tx=t;};
-        img.src=q.tex;
+        out.vt=buf(g.uv);let e=texes.get(q.tex);   /* one upload per picture, shared by its parts */
+        if(!e){e={users:[]};texes.set(q.tex,e);const img=new Image();
+          img.onload=()=>{if(!e.users.some(u=>this.parts.includes(u)))return;const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,img);gl.generateMipmap(gl.TEXTURE_2D);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);for(const u of e.users)u.tx=t;this.last='';};
+          img.src=q.tex;}
+        e.users.push(out);
       }
       return out;
     });
@@ -536,9 +540,13 @@ class Viewer{
     gl.depthMask(true);
   }
   draw(){
-    const cv=this.cv,dpr=Math.min(devicePixelRatio||1,2),w=Math.round(cv.clientWidth*dpr),h=Math.round(cv.clientHeight*dpr);
+    const cv=this.cv,dpr=Math.min(devicePixelRatio||1,matchMedia('(pointer:coarse)').matches?1.5:2),w=Math.round(cv.clientWidth*dpr),h=Math.round(cv.clientHeight*dpr);
     if(!w||!h)return;
     if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}
+    /* nothing moved: keep the last picture, so the phone stays cool */
+    const state=[w,h,this.yaw,this.pitch,this.dist,this.explode,this.cut,this.cutAxis,this.cutPos,this.xray,this.selected,this.target,
+      this.parts.map(q=>[+q.visible,+!!q.ghost,q.alpha,q.color,q.tint])].join();
+    if(state===this.last)return;this.last=state;
     for(const q of this.parts){const d=q.dir||q.center;q.off=[d[0]*this.explode,d[1]*this.explode,d[2]*this.explode];}
     this._matrix();this._render(false);this.onframe&&this.onframe();
   }
@@ -1739,7 +1747,7 @@ function next(){
       try{done[x.id]=done[x.id]||render(x);img.src=done[x.id];img.classList.add('ready');}catch(e){failed=true;}
     }
     busy=false;next();
-  },0);
+  },30);
 }
 const seen=new IntersectionObserver(list=>list.forEach(e=>{
   if(!e.isIntersecting)return;seen.unobserve(e.target);queue.push(e.target.job);next();
@@ -1843,11 +1851,11 @@ const SVG='http://www.w3.org/2000/svg';
 let viewer,current,showNames=true,quiz=null,tags=[];
 const cache={},build=e=>cache[e.id]||(cache[e.id]=e.build());
 /* real 3D models (models/<id>.js), loaded only when opened; the drawn model is the fallback */
-const EXTERNAL=['kidney','lungs','skeleton','brain','digestive','ear','heart','urinary'],BODY=['lungs','skeleton','brain','digestive','heart','urinary'],failed={},ready={};
+const EXTERNAL=['kidney','lungs','skeleton','brain','digestive','ear','heart','urinary'],BODY=['lungs','skeleton','brain','digestive','heart','urinary','kidney'],failed={},ready={};
 const loading={};
 function fetchModel(id){
   return loading[id]||(loading[id]=new Promise(done=>{
-    const sc=document.createElement('script');sc.src=id+'.js';
+    const sc=document.createElement('script');sc.src=id+'.js?v=2';
     sc.onload=sc.onerror=()=>{if(!(window.MODELS&&window.MODELS[id]))failed[id]=true;done();};
     document.head.appendChild(sc);
   }));
@@ -1859,10 +1867,10 @@ function modelParts(x){
   const parts=M.parts.map(m=>{
     const S0=unpack(m.p,Int16Array),N0=unpack(m.n,Int8Array),I=unpack(m.i,S0.length/3<65536?Uint16Array:Uint32Array),T0=m.uv&&unpack(m.uv,Uint16Array);
     const P0=Float32Array.from(S0,(v,k)=>m.q[k%3]+v*m.q[3]);
-    const p=new Array(I.length*3),n=new Array(I.length*3),uv=T0?new Array(I.length*2):null;
+    const p=new Float32Array(I.length*3),n=new Float32Array(I.length*3),uv=T0?new Float32Array(I.length*2):null;
     I.forEach((v,k)=>{for(let c=0;c<3;c++){p[k*3+c]=P0[v*3+c];n[k*3+c]=N0[v*3+c]/127;}if(uv){uv[k*2]=T0[v*2]/65535;uv[k*2+1]=T0[v*2+1]/65535;}});
     const o=byName(m.name)||{},h=m.color,tint=x.id==='brain'&&o.color?0.85:0;
-    return{name:m.name,bn:m.bn||o.bn,info:m.info||o.info,tint,color:tint?o.color:[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255),geo:{p,n,uv},tex:m.tex,anchor:m.anchor,dir:m.dir};
+    return{name:m.name,bn:m.bn||o.bn,info:m.info||o.info,tint,color:tint?o.color:[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255),geo:{p,n,uv,flat:true},tex:m.tex,anchor:m.anchor,dir:m.dir};
   });
   return ready[x.id]=parts.concat(M.keep.map(byName).filter(Boolean));
 }
@@ -2028,15 +2036,56 @@ document.addEventListener('click',e=>{if(!e.target.closest('.searchbox'))$('#res
 /* real lungs, kidneys and skeleton inside the human body models */
 function box(list){const lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9];for(const q of list)for(let i=0;i<q.geo.p.length;i++){const c=i%3,v=q.geo.p[i];if(v<lo[c])lo[c]=v;if(v>hi[c])hi[c]=v;}return{lo,hi};}
 function remap(geo,f,mirror){
-  const p=[],n=[],uv=geo.uv?[]:null;
-  for(let i=0;i<geo.p.length;i+=9)for(let j=0;j<3;j++){
-    const v=mirror?[0,2,1][j]:j,o=i+v*3,q=f(geo.p[o],geo.p[o+1],geo.p[o+2]);
-    p.push(q[0],q[1],q[2]);n.push(mirror?-geo.n[o]:geo.n[o],geo.n[o+1],geo.n[o+2]);
-    if(uv){const t=i/9*6+v*2;uv.push(geo.uv[t],geo.uv[t+1]);}
+  const L=geo.p.length,p=new Float32Array(L),n=new Float32Array(L),uv=geo.uv?new Float32Array(L/3*2):null;
+  for(let i=0;i<L;i+=9)for(let j=0;j<3;j++){
+    const v=mirror?[0,2,1][j]:j,o=i+v*3,w=i+j*3,q=f(geo.p[o],geo.p[o+1],geo.p[o+2]);
+    p[w]=q[0];p[w+1]=q[1];p[w+2]=q[2];n[w]=mirror?-geo.n[o]:geo.n[o];n[w+1]=geo.n[o+1];n[w+2]=geo.n[o+2];
+    if(uv){const t=i/9*6+v*2,u=i/9*6+j*2;uv[u]=geo.uv[t];uv[u+1]=geo.uv[t+1];}
   }
-  return{p,n,uv};
+  return{p,n,uv,flat:true};
 }
-function join(list){const g={p:[],n:[],uv:list.every(x=>x.uv)?[]:null};for(const x of list)for(const key of g.uv?['p','n','uv']:['p','n'])for(const v of x[key])g[key].push(v);return g;}
+function join(list){
+  const g={p:null,n:null,uv:null,flat:true};
+  for(const key of list.every(x=>x.uv)?['p','n','uv']:['p','n']){
+    const all=new Float32Array(list.reduce((t,x)=>t+x[key].length,0));let at=0;for(const x of list){all.set(x[key],at);at+=x[key].length;}g[key]=all;
+  }
+  return g;
+}
+/* the study models are cut open: mirror the back half about the cut face to get a whole organ */
+function closeHalf(geo,cutZ,unit){
+  const g={p:[],n:[],uv:geo.uv?[]:null};
+  for(let i=0,t=0;i<geo.p.length;i+=9,t+=6){
+    if([2,5,8].every(k=>geo.p[i+k]>cutZ-.004*unit)&&[2,5,8].every(k=>geo.n[i+k]>.85))continue;
+    for(const mirror of[false,true])for(let j=0;j<3;j++){
+      const v=mirror?[0,2,1][j]:j,o=i+v*3,z=Math.min(geo.p[o+2],cutZ);
+      g.p.push(geo.p[o],geo.p[o+1],mirror?2*cutZ-z:z);
+      g.n.push(geo.n[o],geo.n[o+1],mirror?-geo.n[o+2]:geo.n[o+2]);
+      if(g.uv)g.uv.push(geo.uv[t+v*2],geo.uv[t+v*2+1]);
+    }
+  }
+  return g;
+}
+/* the shape of the rib cage, height by height, so organs can be kept inside it */
+function cage(geo){
+  const N=24,b=box([{geo}]),step=(b.hi[1]-b.lo[1])/N,bins=Array.from({length:N},()=>({w:0,z0:1e9,z1:-1e9}));
+  const at=y=>Math.max(0,Math.min(N-1,Math.floor((y-b.lo[1])/step)));
+  for(let i=0;i<geo.p.length;i+=3){const s=bins[at(geo.p[i+1])];s.w=Math.max(s.w,Math.abs(geo.p[i]));s.z0=Math.min(s.z0,geo.p[i+2]);s.z1=Math.max(s.z1,geo.p[i+2]);}
+  /* widen over neighbouring slices: one slice alone may only cross a part of a rib */
+  const wide=bins.map((_,i)=>{const near=bins.slice(Math.max(0,i-2),i+3);return{w:Math.max(...near.map(s=>s.w)),z0:Math.min(...near.map(s=>s.z0)),z1:Math.max(...near.map(s=>s.z1))};});
+  return{N,at,lo:b.lo[1],step,slice:y=>wide[at(y)]};
+}
+function inside(list,ribs,room){
+  const need=new Array(ribs.N).fill(1);
+  for(const g of list)for(let i=0;i<g.p.length;i+=3){
+    const c=ribs.slice(g.p[i+1]),zc=(c.z0+c.z1)/2,r=Math.hypot(g.p[i]/c.w,(g.p[i+2]-zc)/((c.z1-c.z0)/2)),k=ribs.at(g.p[i+1]);
+    if(r>room)need[k]=Math.min(need[k],room/r);
+  }
+  const soft=need.map((_,i)=>Math.min(need[i],(need[Math.max(0,i-1)]+need[i]+need[Math.min(ribs.N-1,i+1)])/3));
+  for(const g of list)for(let i=0;i<g.p.length;i+=3){
+    const y=g.p[i+1],t=Math.max(0,Math.min(ribs.N-1,(y-ribs.lo)/ribs.step-.5)),a=Math.floor(t),s=soft[a]+(soft[Math.min(ribs.N-1,a+1)]-soft[a])*(t-a);
+    const c=ribs.slice(y),zc=(c.z0+c.z1)/2;g.p[i]*=s;g.p[i+2]=zc+(g.p[i+2]-zc)*s;
+  }
+}
 const lerp=(y,a,b)=>{let i=0;while(i<a.length-2&&y>a[i+1])i++;const t=Math.max(0,Math.min(1,(y-a[i])/(a[i+1]-a[i])));return b[i]+(b[i+1]-b[i])*t;};
 function bodyParts(x){
   const key='body-'+x.id;if(ready[key])return ready[key];
@@ -2044,31 +2093,52 @@ function bodyParts(x){
   const model=id=>modelParts(EXHIBITS.find(e=>e.id===id));
   const parts=build(x).slice(),swap=(name,more)=>{const i=parts.findIndex(p=>p.name===name);parts[i]={...parts[i],geo:more.geo,color:more.color||parts[i].color,tex:more.tex,anchor:more.anchor||parts[i].anchor};};
 
+  const bones=model('skeleton'),get=n=>bones.find(p=>p.name===n),ys=[-3.41,-.11,2.35,2.75],ty=[Y(.02),Y(.475),Y(.785),Y(headY)-H*.45];
+  const torso=(a,b,c)=>{const sx=lerp(b,[-.11,.74,1.4,2.35],[hip*h*1.25,hip*h*1.25,sh*h*.9,sh*h*1.08]);return[a*sx,lerp(b,ys,ty),(c+.05)*h*.125];};
+  const ribs=cage(remap(get('Ribs').geo,torso));
+
   /* lungs: both halves fitted into the chest; the airway keeps the same scale */
   const L=model('lungs'),lungs=L.filter(p=>/lung$/.test(p.name)),airway=L.filter(p=>!/lung$/.test(p.name)),lb=box(lungs);
   const target=[sh*.71*h,.068*h,.042*h],mid=[0,Y(.715),0];
   const fit=(a,b,c)=>[a,b,c].map((v,i)=>mid[i]+(v-(lb.lo[i]+lb.hi[i])/2)*target[i]*2/(lb.hi[i]-lb.lo[i]));
-  swap('Lungs',{geo:join(lungs.map(p=>remap(p.geo,fit))),tex:lungs[0].tex,color:lungs[0].color});
+  const lungGeo=lungs.map(p=>remap(p.geo,fit)),airGeo=airway.map(p=>remap(p.geo,fit));
+  inside([...lungGeo,...airGeo],ribs,.86);
+  swap('Lungs',{geo:join(lungGeo),tex:lungs[0].tex,color:lungs[0].color});
   parts.push({name:'Trachea and bronchi',bn:'শ্বাসনালি ও ব্রঙ্কাই',info:'বাতাস এই পথে ফুসফুসে যায় ও বের হয়।',color:airway[0].color,tex:airway[0].tex,inner:true,
-    geo:join(airway.map(p=>remap(p.geo,fit))),anchor:fit(...airway[1].anchor)});
+    geo:join(airGeo),anchor:fit(...airway[1].anchor)});
 
-  /* kidneys, ureters and bladder from the urinary system model */
+  /* bladder and ureters from the urinary system model, kidneys from the kidney model */
   const ur=model('urinary'),get1=n=>ur.find(p=>p.name===n),kbx=box([get1('Kidneys')]),bbx=box([get1('Urinary bladder')]);
-  const ky=(kbx.lo[1]+kbx.hi[1])/2,by=(bbx.lo[1]+bbx.hi[1])/2,uy=(Y(.6)-Y(.487))/(ky-by),ux=hip*.8*h/(kbx.hi[0]-kbx.lo[0]);
-  const uf=(a,b,c)=>[a*ux,Y(.487)+(b-by)*uy,-.012*h+c*ux];
-  for(const n of['Kidneys','Urinary bladder']){const p=get1(n);swap(n,{geo:remap(p.geo,uf),color:p.color,anchor:uf(...p.anchor)});}
-  const u=get1('Ureters');parts.push({name:u.name,bn:u.bn,info:u.info,color:u.color,inner:true,geo:remap(u.geo,uf),anchor:uf(...u.anchor)});
+  const by=(bbx.lo[1]+bbx.hi[1])/2,ux=hip*.8*h/(kbx.hi[0]-kbx.lo[0]);
+  const kd=model('kidney'),kp=n=>kd.find(p=>p.name===n),cap=kp('Renal capsule'),cb=box([cap]),kk=.06*h/(cb.hi[1]-cb.lo[1]);
+  const c0=[(cb.lo[0]+cb.hi[0])/2,(cb.lo[1]+cb.hi[1])/2,cb.hi[2]],halfW=(cb.hi[0]-cb.lo[0])/2*kk;
+  const kc=side=>{const y=Y(side<0?.615:.627),c=ribs.slice(y);return[side*Math.max(.04*h,Math.min(.047*h,c.w*.9-halfW)),y,Math.max(-.012*h,c.z0+.026*h)];};
+  const place=(geo,side)=>{const m=kc(side);return remap(geo,(a,b,c)=>[m[0]-side*(a-c0[0])*kk,m[1]+(b-c0[1])*kk,m[2]+(c-c0[2])*kk],side>0);};
+  const whole1=closeHalf(cap.geo,cb.hi[2]-.009*(cb.hi[1]-cb.lo[1]),cb.hi[1]-cb.lo[1]);
+  const pair=geo=>join([place(geo,-1),place(geo,1)]),mR=kc(-1);
+  swap('Kidneys',{geo:pair(whole1),tex:cap.tex,color:cap.color,anchor:[mR[0]-halfW*.6,mR[1],mR[2]+.02*h]});
+  for(const n of['Renal artery','Renal vein']){const p=kp(n);parts.push({name:n,bn:p.bn,info:p.info,color:p.color,inner:true,geo:pair(p.geo),anchor:[-.022*h,mR[1],mR[2]+.008*h]});}
+  const bsy=.11*h/(kbx.hi[1]-by),bf0=(a,b,c)=>[a*ux,Y(.487)+(b-by)*bsy,-.012*h+c*ux];
+  swap('Urinary bladder',{geo:remap(get1('Urinary bladder').geo,bf0),color:get1('Urinary bladder').color,anchor:bf0(...get1('Urinary bladder').anchor)});
+  /* each ureter is bent so that its upper end meets its own kidney */
+  const u=get1('Ureters'),top={};
+  for(let i=0;i<u.geo.p.length;i+=3){const k=u.geo.p[i]<0?-1:1;if(!top[k]||u.geo.p[i+1]>top[k][1])top[k]=[u.geo.p[i],u.geo.p[i+1],u.geo.p[i+2]];}
+  const uf=(a,b,c)=>{const k=a<0?-1:1,o=top[k],m=kc(k),t=Math.max(0,Math.min(1,(b-by)/(o[1]-by))),g=[m[0]-k*halfW*.55,m[1]-.008*h,m[2]];
+    return[a*ux+(g[0]-o[0]*ux)*t*t,Y(.487)+(b-by)*(g[1]-Y(.487))/(o[1]-by),-.012*h+c*ux+(g[2]+.012*h-o[2]*ux)*t*t];};
+  parts.push({name:u.name,bn:u.bn,info:u.info,color:u.color,inner:true,geo:remap(u.geo,uf),anchor:uf(...u.anchor)});
 
   /* heart */
   const ht=model('heart'),hb=box(ht),hk=.082*h/(hb.hi[1]-hb.lo[1]),hm=[.012*h,Y(.7),.03*h];
   const hf=(a,b,c)=>[a,b,c].map((v,i)=>hm[i]+(v-(hb.lo[i]+hb.hi[i])/2)*hk);
-  swap('Heart',{geo:join(ht.map(p=>remap(p.geo,hf))),tex:ht[0].tex,color:parts.find(p=>p.name==='Heart').color,anchor:hf(...ht[0].anchor)});
+  /* the model is a half heart cut open for study: inside a body, mirror the back half to close it */
+  const unit=(hb.hi[1]-hb.lo[1])*hk,cutZ=hm[2]+(hb.hi[2]-(hb.lo[2]+hb.hi[2])/2)*hk-.009*unit;
+  const whole=ht.filter(p=>p.name!=='Heart valves').map(p=>remap(closeHalf(remap(p.geo,hf),cutZ,unit),(a,b,c)=>[a,b,c-(cutZ-hm[2])]));
+  swap('Heart',{geo:join(whole),tex:ht[0].tex,color:parts.find(p=>p.name==='Heart').color,anchor:[hm[0],hm[1],hm[2]+.03*h]});
 
   /* skeleton: each group of bones is fitted to this body's proportions */
-  const bones=model('skeleton'),get=n=>bones.find(p=>p.name===n),out=[];
-  const ys=[-3.41,-.11,2.35,2.75],ty=[Y(.02),Y(.475),Y(.785),Y(headY)-H*.45];
+  const out=[];
   for(const n of['Vertebral column','Ribs','Sternum','Clavicle','Scapula','Pelvis'])
-    out.push(remap(get(n).geo,(a,b,c)=>{const sx=lerp(b,[-.11,.74,1.4,2.35],[hip*h*1.25,hip*h*1.25,sh*h*.9,sh*h*1.08]);return[a*sx,lerp(b,ys,ty),(c+.05)*h*.125];}));
+    out.push(remap(get(n).geo,torso));
   const sk=box([get('Skull')]);
   out.push(remap(get('Skull').geo,(a,b,c)=>[a*H*1.3/(sk.hi[0]-sk.lo[0]),Y(headY)+(b-(sk.lo[1]+sk.hi[1])/2)*H*1.45/(sk.hi[1]-sk.lo[1]),(c-(sk.lo[2]+sk.hi[2])/2)*H*1.5/(sk.hi[2]-sk.lo[2])]));
   /* limbs, one side at a time: [bone, top target, bottom target] */
@@ -2108,14 +2178,16 @@ function open(x,part){
   current=x;
   const needed=x.body?BODY:EXTERNAL.includes(x.id)?[x.id]:[];
   const waiting=needed.filter(id=>!failed[id]&&!(window.MODELS&&window.MODELS[id]));
-  if(waiting.length)Promise.all(waiting.map(fetchModel)).then(()=>{if(current===x&&!$('#view').hidden&&!quiz)open(x,part);});
+  let got=needed.length-waiting.length;
+  const note=()=>' — আসল মডেল লোড হচ্ছে…'+(needed.length>1?' '+got+'/'+needed.length:'');
+  if(waiting.length)Promise.all(waiting.map(id=>fetchModel(id).then(()=>{got++;if(current===x&&got<needed.length)$('#title').textContent=x.name+note();}))).then(()=>{if(current===x&&!$('#view').hidden&&!quiz)open(x,part);});
   const ok=needed.every(id=>window.MODELS&&window.MODELS[id]),external=!x.body&&needed.length&&ok;
   const list=x.body&&ok?bodyParts(x):external?modelParts(x):build(x);
   if(external&&part!=null){const n=build(x)[part]&&build(x)[part].name,k=list.findIndex(p=>p.name===n);part=k<0?null:k;}
   viewer.load(list,x.dist);xray(false);
   if(innerWidth<700){viewer.home*=1.25;viewer.dist=viewer.home;}
   if(x.view)[viewer.yaw,viewer.pitch]=x.view;
-  $('#title').textContent=x.name+(waiting.length?' — আসল মডেল লোড হচ্ছে…':'');endQuiz();select(null);toggle('cut',false);toggle('pull',false);
+  $('#title').textContent=x.name+(waiting.length?note():'');endQuiz();select(null);toggle('cut',false);toggle('pull',false);
   $('#list').classList.toggle('closed',innerWidth<700);
   const ul=$('#parts');ul.innerHTML='';$('#labels').innerHTML='';$('#lines').innerHTML='';
   tags=viewer.parts.map((p,i)=>{
