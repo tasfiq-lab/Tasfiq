@@ -279,7 +279,7 @@ header{background:#fffffff2;box-shadow:0 2px 14px #1e1b4b12;border:0}
   </div>
   <div class="slider" id="explodebox" hidden><span>ফাঁকা করো</span><input type="range" id="explode" min="0" max="1.2" step="0.02" value="0.5"></div>
   <footer>
-    <button class="btn" id="about">ℹ পরিচিতি</button>
+    <button class="btn" id="about">ℹ পরিচিতি</button><button class="btn" id="credit">© Credit</button>
     <button class="btn" id="reset">↺ রিসেট</button>
     <button class="btn" id="xray">🩻 ভেতরে দেখো</button>
     <button class="btn on" id="names">🏷 নাম</button>
@@ -1844,6 +1844,14 @@ let viewer,current,showNames=true,quiz=null,tags=[];
 const cache={},build=e=>cache[e.id]||(cache[e.id]=e.build());
 /* real 3D models (models/<id>.js), loaded only when opened; the drawn model is the fallback */
 const EXTERNAL=['kidney','lungs','skeleton','brain','digestive','ear','heart','urinary'],BODY=['lungs','skeleton','brain','digestive','heart','urinary'],failed={},ready={};
+const loading={};
+function fetchModel(id){
+  return loading[id]||(loading[id]=new Promise(done=>{
+    const sc=document.createElement('script');sc.src=id+'.js';
+    sc.onload=sc.onerror=()=>{if(!(window.MODELS&&window.MODELS[id]))failed[id]=true;done();};
+    document.head.appendChild(sc);
+  }));
+}
 function unpack(t,T){const b=atob(t),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new T(u.buffer);}
 function modelParts(x){
   if(ready[x.id])return ready[x.id];
@@ -2100,20 +2108,14 @@ function open(x,part){
   current=x;
   const needed=x.body?BODY:EXTERNAL.includes(x.id)?[x.id]:[];
   const waiting=needed.filter(id=>!failed[id]&&!(window.MODELS&&window.MODELS[id]));
-  if(waiting.length){
-    viewer.load([],x.dist);tags=[];$('#parts').innerHTML='';$('#labels').innerHTML='';$('#lines').innerHTML='';$('#info').hidden=true;
-    $('#title').textContent=x.name+' — লোড হচ্ছে…';
-    const id=waiting[0],sc=document.createElement('script');sc.src=id+'.js';
-    sc.onload=sc.onerror=()=>{if(!(window.MODELS&&window.MODELS[id]))failed[id]=true;if(current===x&&!$('#view').hidden)open(x,part);};
-    document.head.appendChild(sc);return;
-  }
-  const ok=needed.every(id=>!failed[id]),external=!x.body&&needed.length&&ok;
+  if(waiting.length)Promise.all(waiting.map(fetchModel)).then(()=>{if(current===x&&!$('#view').hidden&&!quiz)open(x,part);});
+  const ok=needed.every(id=>window.MODELS&&window.MODELS[id]),external=!x.body&&needed.length&&ok;
   const list=x.body&&ok?bodyParts(x):external?modelParts(x):build(x);
   if(external&&part!=null){const n=build(x)[part]&&build(x)[part].name,k=list.findIndex(p=>p.name===n);part=k<0?null:k;}
   viewer.load(list,x.dist);xray(false);
   if(innerWidth<700){viewer.home*=1.25;viewer.dist=viewer.home;}
   if(x.view)[viewer.yaw,viewer.pitch]=x.view;
-  $('#title').textContent=x.name;endQuiz();select(null);toggle('cut',false);toggle('pull',false);
+  $('#title').textContent=x.name+(waiting.length?' — আসল মডেল লোড হচ্ছে…':'');endQuiz();select(null);toggle('cut',false);toggle('pull',false);
   $('#list').classList.toggle('closed',innerWidth<700);
   const ul=$('#parts');ul.innerHTML='';$('#labels').innerHTML='';$('#lines').innerHTML='';
   tags=viewer.parts.map((p,i)=>{
@@ -2152,12 +2154,35 @@ function about(){
   $('#iname').textContent=x.name;$('#ibn').textContent=x.bn;
   if(x.sci)facts(`বৈজ্ঞানিক নাম: ${x.sci}\nশ্রেণিবিভাগ: ${x.group}\n${x.fact}`,sp&&{...sp,label:'📖 বৈজ্ঞানিক নামকরণ'});
   else{const h=INFO.part(x.name);facts(h?'যেকোনো অংশে ট্যাপ করে সেই অংশ সম্পর্কে পড়ো।':'যেকোনো অংশে ট্যাপ করে পড়ো। প্রতিটি অংশের সাথে গবেষণার ইতিহাস ও মজার তথ্য আছে।',h);}
-  if(x.body)el('p',$('#idesc'),{textContent:'ভিতরের অঙ্গের 3D মডেল: '+BODY.filter(k=>window.MODELS&&window.MODELS[k]).map(k=>window.MODELS[k].credit).join('; ')+' (এই সাইটের জন্য রূপান্তরিত)'});
-  const M=window.MODELS&&window.MODELS[x.id];
-  if(M)el('p',$('#idesc'),{textContent:'3D মডেল: '+M.credit+' (এই সাইটের জন্য রূপান্তরিত)'});
   $('#solo').hidden=true;$('#info').hidden=false;
 }
 $('#about').onclick=about;
+const SK='https://sketchfab.com/3d-models/';
+const CREDITS={
+  kidney:['Kidney','cgmac',SK+'kidney-686992c2a7fb456eaa8997b0366f4062'],
+  lungs:['Realistic Human Lungs','neshallads',SK+'realistic-human-lungs-ce09f4099a68467880f46e61eb9a3531'],
+  skeleton:['Skeleton','Diego Luján García',SK+'skeleton-4de7b96a351a4a35b1b6e5415277ff07'],
+  digestive:['Digestive System','jrdnether',SK+'digestive-system-e05132b0e33b41ad87eefcc59579d873'],
+  ear:['Human Ear Model','ssavish274',SK+'human-ear-model-e1f0f4b6fae54d59bdc3c6b2534eb411'],
+  urinary:['泌尿系統 (Urinary system)','10930903MandyHo',SK+'3780929cbff345fc901aa50e4fe58a27'],
+  brain:['Brain'],heart:['Beating heart']
+};
+function credit(){
+  select(null);const x=current;$('#iname').textContent='© Credit';$('#ibn').textContent=x.name;
+  const box=$('#idesc');box.textContent='';
+  const used=(x.body?BODY:[x.id]).filter(id=>CREDITS[id]&&window.MODELS&&window.MODELS[id]);
+  const link=(d,text,href)=>el('a',d,{textContent:text,href,target:'_blank',rel:'noopener'});
+  for(const id of used){
+    const[name,by,url]=CREDITS[id],d=el('div',box,{className:'fact'});el('b',d,{textContent:name});
+    if(!by){el('span',d,{textContent:'নির্মাতা ও লাইসেন্স যাচাই বাকি'});continue;}
+    el('span',d,{textContent:'নির্মাতা: '+by+' · '});link(d,'মূল মডেল',url);el('span',d,{textContent:' · লাইসেন্স: '});
+    link(d,'CC BY 4.0','https://creativecommons.org/licenses/by/4.0/');
+  }
+  if(used.length)el('p',box,{textContent:'3D মডেলগুলো এই সাইটের জন্য ছোট করা, ভাগ করা বা রূপান্তরিত।'});
+  if(!used.length||x.body||x.id==='kidney'||x.id==='ear')el('p',box,{textContent:(used.length?'বাকি অংশ':'এই মডেলটি')+' TASFIQ\'S 3D LAB-এর কোড দিয়ে আঁকা সরলীকৃত মডেল।'});
+  $('#solo').hidden=true;$('#info').hidden=false;
+}
+$('#credit').onclick=credit;
 $('#close').onclick=()=>select(null);
 $('#solo').onclick=()=>{
   const i=viewer.selected,already=viewer.parts.every((p,k)=>k===i||p.ghost);
